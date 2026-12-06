@@ -20,6 +20,7 @@ parquet ──► producer (Python) ──► Kafka "taxi-trips" (4 partitions, 
 | `src/.../QuietZoneDetector.java` | Event-driven module (KeyedProcessFunction, state + timers) |
 | `src/.../KafkaUtils.java` | Kafka sink, `--offset` argument |
 | `run-job.sh` | Runs the Flink job from the terminal |
+| `dashboard/app.py` | Bonus: live dashboard of both output topics (Streamlit) |
 | `docs/RNMP_DZ1_dokumentacija.pdf` | Short documentation |
 
 ## Requirements
@@ -39,6 +40,8 @@ docker compose up -d --wait        # Kafka on localhost:9092
 mkdir -p data
 curl -L -o data/yellow_tripdata_2026-09.parquet \
   https://d37ci6vzurychx.cloudfront.net/trip-data/yellow_tripdata_2026-09.parquet
+curl -L -o data/taxi_zone_lookup.csv \
+  https://d37ci6vzurychx.cloudfront.net/misc/taxi_zone_lookup.csv    # zone names, for the dashboard
 ```
 
 ## 3. Producer setup
@@ -76,7 +79,20 @@ Watch the output topics (in `RNMP_homework1/`):
 ./run.sh consume_messages.py taxi-zone-alerts
 ```
 
-## 5. Earliest vs latest test
+## 5. Dashboard (bonus)
+
+Shows the results live while the stream runs: trips per 15 minutes, busiest zones in the latest
+window, zones that are quiet right now and the latest alerts.
+
+```sh
+python3 -m venv dashboard/.venv && dashboard/.venv/bin/pip install -r dashboard/requirements.txt
+dashboard/.venv/bin/streamlit run dashboard/app.py --browser.gatherUsageStats false
+```
+
+Start it after the Flink job, which creates the output topics. Open http://localhost:8501. It shows only new results; add `-- --from-beginning` at the end to
+also load everything already in the topics.
+
+## 6. Earliest vs latest test
 
 **latest** (job started before the producer):
 
