@@ -44,16 +44,19 @@
             <scope>${flink.scope}</scope>
         </dependency>
 
-        <!-- Connectors and formats are NOT part of the Flink distribution: packed into the jar -->
-        <dependency>
-            <groupId>org.apache.flink</groupId>
-            <artifactId>flink-connector-kafka</artifactId>
-            <version>${flink.kafka.connector.version}</version>
-        </dependency>
+        <!-- JSON format; also part of the Flink distribution -->
         <dependency>
             <groupId>org.apache.flink</groupId>
             <artifactId>flink-json</artifactId>
             <version>${flink.version}</version>
+            <scope>${flink.scope}</scope>
+        </dependency>
+
+        <!-- The Kafka connector is NOT part of the Flink distribution: packed into the jar -->
+        <dependency>
+            <groupId>org.apache.flink</groupId>
+            <artifactId>flink-connector-kafka</artifactId>
+            <version>${flink.kafka.connector.version}</version>
         </dependency>
 
         <!-- Logging, so you see output when running from the IDE -->
@@ -75,6 +78,35 @@
             <version>${log4j.version}</version>
             <scope>runtime</scope>
         </dependency>
+        <!-- Tests: operator test harness for the KeyedProcessFunction -->
+        <dependency>
+            <groupId>org.apache.flink</groupId>
+            <artifactId>flink-test-utils</artifactId>
+            <version>${flink.version}</version>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.apache.flink</groupId>
+            <artifactId>flink-streaming-java</artifactId>
+            <version>${flink.version}</version>
+            <classifier>tests</classifier>
+            <type>test-jar</type>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.apache.flink</groupId>
+            <artifactId>flink-runtime</artifactId>
+            <version>${flink.version}</version>
+            <classifier>tests</classifier>
+            <type>test-jar</type>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.junit.jupiter</groupId>
+            <artifactId>junit-jupiter</artifactId>
+            <version>5.11.4</version>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
 
     <build>
@@ -83,6 +115,11 @@
                 <groupId>org.apache.maven.plugins</groupId>
                 <artifactId>maven-compiler-plugin</artifactId>
                 <version>3.14.0</version>
+            </plugin>
+            <plugin>
+                <groupId>org.apache.maven.plugins</groupId>
+                <artifactId>maven-surefire-plugin</artifactId>
+                <version>3.5.2</version>
             </plugin>
             <!-- Builds a fat jar that can be uploaded to a Flink cluster -->
             <plugin>
@@ -122,17 +159,6 @@
                         </configuration>
                     </execution>
                 </executions>
-            </plugin>
-            <!-- Lets you run a job from the terminal: mvn -q compile exec:java -Dexec.mainClass=... -->
-            <plugin>
-                <groupId>org.codehaus.mojo</groupId>
-                <artifactId>exec-maven-plugin</artifactId>
-                <version>3.5.1</version>
-                <configuration>
-                    <mainClass>${main.class}</mainClass>
-                    <classpathScope>compile</classpathScope>
-                    <cleanupDaemonThreads>false</cleanupDaemonThreads>
-                </configuration>
             </plugin>
         </plugins>
     </build>

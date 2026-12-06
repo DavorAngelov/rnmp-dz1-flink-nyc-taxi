@@ -9,24 +9,12 @@ import java.nio.charset.StandardCharsets;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
-/** Command-line arguments and Kafka sink. */
+/** Kafka starting offsets and the JSON sink. */
 public final class KafkaUtils {
 
     private KafkaUtils() {}
 
-    public static String arg(String[] args, String name, String defaultValue) {
-        for (int i = 0; i < args.length - 1; i++) {
-            if (args[i].equals(name)) return args[i + 1];
-        }
-        return defaultValue;
-    }
-
-    public static String bootstrap(String[] args) {
-        return arg(args, "--bootstrap", "localhost:9092");
-    }
-
-    public static OffsetsInitializer startingOffsets(String[] args) {
-        String offset = arg(args, "--offset", "latest");
+    public static OffsetsInitializer startingOffsets(String offset) {
         switch (offset) {
             case "earliest": return OffsetsInitializer.earliest();
             case "latest":   return OffsetsInitializer.latest();
@@ -34,7 +22,7 @@ public final class KafkaUtils {
         }
     }
 
-    public static KafkaSink<String> stringSink(String bootstrap, String topic) {
+    public static KafkaSink<String> jsonSink(String bootstrap, String topic) {
         return KafkaSink.<String>builder()
                 .setBootstrapServers(bootstrap)
                 .setRecordSerializer(new JsonRecordSerializer(topic))

@@ -18,7 +18,9 @@ parquet ──► producer (Python) ──► Kafka "taxi-trips" (4 partitions, 
 | `src/.../StreamingJob.java` | Flink job: source, watermarks, wires the two modules to Kafka sinks |
 | `src/.../ZoneStatsAnalytics.java` | Analytics module (AggregateFunction + ProcessWindowFunction) |
 | `src/.../QuietZoneDetector.java` | Event-driven module (KeyedProcessFunction, state + timers) |
-| `src/.../KafkaUtils.java` | Kafka sink, `--offset` argument |
+| `src/.../TaxiTripDeserializer.java` | JSON -> TaxiTrip; skips malformed messages instead of failing the job |
+| `src/.../KafkaUtils.java` | Kafka starting offsets and JSON sink |
+| `src/test/.../QuietZoneDetectorTest.java` | Unit tests (Flink operator test harness) |
 | `run-job.sh` | Runs the Flink job from the terminal |
 | `dashboard/app.py` | Bonus: live dashboard of both output topics (Streamlit) |
 | `docs/RNMP_DZ1_dokumentacija.pdf` | Short documentation |
@@ -94,10 +96,20 @@ python3 -m venv dashboard/.venv && dashboard/.venv/bin/pip install -r dashboard/
 dashboard/.venv/bin/streamlit run dashboard/app.py --browser.gatherUsageStats false
 ```
 
-Start it after the Flink job, which creates the output topics. Open http://localhost:8501. It shows only new results; add `-- --from-beginning` at the end to
-also load everything already in the topics.
+Open http://localhost:8501. It can be started before or after the job and picks up the output topics
+when Flink creates them. It shows only new results; add `-- --from-beginning` at the end to also load
+everything already in the topics.
 
-## 6. Earliest vs latest test
+## 6. Tests
+
+```sh
+mvn test
+```
+
+Unit tests for the event-driven module (quiet zone and recovery, out-of-order trips, a pickup exactly at
+the deadline, late trips) and for skipping malformed messages.
+
+## 7. Earliest vs latest test
 
 **latest** (job started before the producer):
 

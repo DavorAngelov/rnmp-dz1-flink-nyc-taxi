@@ -46,7 +46,7 @@ public final class ZoneStatsAnalytics {
             s.maxFare = Math.max(s.maxFare, t.fare_amount);
             s.durationMs += Math.max(0, t.dropoff_ts - t.pickup_ts);
             // Tips are only recorded for card payments, so the tip rate uses card trips only.
-            if (t.payment_type == 1) {
+            if (t.payment_type == TaxiTrip.PAYMENT_CARD) {
                 s.cardTrips++;
                 s.cardTips += t.tip_amount;
                 s.cardFares += t.fare_amount;
@@ -86,7 +86,7 @@ public final class ZoneStatsAnalytics {
                             + "\"avg_duration_min\":%.1f,\"card_tip_pct\":%.1f}",
                     zone, Times.iso(ctx.window().getStart()), Times.iso(ctx.window().getEnd()),
                     s.trips, s.passengers, s.revenue, s.fares / n, s.maxFare, s.distance / n,
-                    s.durationMs / n / 60_000.0,
+                    Times.minutes(s.durationMs / n),
                     s.cardFares > 0 ? 100.0 * s.cardTips / s.cardFares : 0.0));
         }
     }

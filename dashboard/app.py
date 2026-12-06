@@ -7,16 +7,18 @@ Live dashboard for the two output topics of the Flink job.
 import json
 import sys
 import threading
+import time
 from pathlib import Path
 
 import pandas as pd
 import streamlit as st
-from kafka import KafkaConsumer, TopicPartition
+from kafka import KafkaConsumer
 
 BOOTSTRAP = "localhost:9092"
 STATS_TOPIC = "taxi-zone-stats"
 ALERTS_TOPIC = "taxi-zone-alerts"
 ZONES_CSV = Path(__file__).resolve().parent.parent / "data" / "taxi_zone_lookup.csv"
+RETRY_SECONDS = 5
 
 
 class TopicReader:
@@ -26,20 +28,32 @@ class TopicReader:
         self.lock = threading.Lock()
         self.windows = {}    # (zone, window_start) -> stats; a re-sent window replaces the old one
         self.alerts = []
-        threading.Thread(target=self._run, args=(from_beginning,), daemon=True).start()
+        self.error = None
+        # "Only new results" is decided by record time, so topics created later are read in full.
+        self.since_ms = 0 if from_beginning else int(time.time() * 1000)
+        threading.Thread(target=self._run, daemon=True).start()
 
-    def _run(self, from_beginning):
-        consumer = KafkaConsumer(bootstrap_servers=BOOTSTRAP, group_id=None)
-        consumer.topics()   # loads cluster metadata; partitions_for_topic is empty before that
-        partitions = [TopicPartition(t, p) for t in (STATS_TOPIC, ALERTS_TOPIC)
-                      for p in consumer.partitions_for_topic(t) or []]
-        consumer.assign(partitions)
-        if from_beginning:
-            consumer.seek_to_beginning()
-        else:
-            consumer.seek_to_end()
+    def _run(self):
+        while True:
+            try:
+                self._consume()
+            except Exception as e:   # keep the dashboard alive while Kafka is down
+                self.error = f"Kafka: {e}"
+                time.sleep(RETRY_SECONDS)
+
+    def _consume(self):
+        # Subscribing (not assigning) also picks up a topic that Flink creates after we start.
+        consumer = KafkaConsumer(bootstrap_servers=BOOTSTRAP, group_id=None,
+                                 auto_offset_reset="earliest", metadata_max_age_ms=5000)
+        consumer.subscribe([STATS_TOPIC, ALERTS_TOPIC])
+        self.error = None
         for msg in consumer:
-            record = json.loads(msg.value)
+            if msg.timestamp < self.since_ms:
+                continue
+            try:
+                record = json.loads(msg.value)
+            except ValueError:
+                continue
             with self.lock:
                 if msg.topic == STATS_TOPIC:
                     self.windows[(record["zone"], record["window_start"])] = record
@@ -60,7 +74,7 @@ def reader():
 def zone_names():
     if not ZONES_CSV.exists():
         return {}
-    zones = pd.read_csv(ZONES_CSV)
+    zones = pd.read_csv(ZONES_CSV, keep_default_na=False)   # "N/A" is a real zone name there
     return dict(zip(zones["LocationID"], zones["Zone"] + " (" + zones["Borough"] + ")"))
 
 
@@ -80,10 +94,10 @@ def active_quiet_zones(alerts):
 
 def alert_row(a):
     if a["alert"] == "QUIET":
-        time, detail = a["alarm_time"], f"since {a['last_pickup'][11:16]}"
+        when, detail = a["alarm_time"], f"since {a['last_pickup'][11:16]}"
     else:
-        time, detail = a["pickup_time"], f"{a['quiet_minutes']:.0f} min quiet"
-    return {"alert": a["alert"], "zone": name(a["zone"]), "time": time.replace("T", " "), "detail": detail}
+        when, detail = a["pickup_time"], f"{a['quiet_min']:.0f} min quiet"
+    return {"alert": a["alert"], "zone": name(a["zone"]), "time": when.replace("T", " "), "detail": detail}
 
 
 st.set_page_config(page_title="NYC Taxi live", layout="wide")
@@ -92,6 +106,8 @@ st.title("NYC Yellow Taxi: live Flink results")
 
 @st.fragment(run_every=2)
 def live():
+    if reader().error:
+        st.error(reader().error)
     stats, alerts = reader().snapshot()
     if stats.empty:
         st.info("Waiting for results from Flink. Start the job and the producer.")
@@ -129,7 +145,7 @@ def live():
         else:
             st.dataframe([{"zone": name(a["zone"]),
                            "last pickup": a["last_pickup"][11:16],
-                           "usual gap (min)": a["usual_gap_minutes"]} for a in quiet],
+                           "usual gap (min)": a["usual_gap_min"]} for a in quiet],
                          hide_index=True)
     with right:
         st.subheader("Latest alerts")

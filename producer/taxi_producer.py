@@ -20,6 +20,9 @@ from kafka.errors import TopicAlreadyExistsError
 DATA_FILE = Path(__file__).resolve().parent.parent / "data" / "yellow_tripdata_2026-09.parquet"
 COLUMNS = ["tpep_pickup_datetime", "tpep_dropoff_datetime", "PULocationID", "DOLocationID",
            "passenger_count", "trip_distance", "fare_amount", "tip_amount", "total_amount", "payment_type"]
+MAX_FARE = 1000
+MAX_DISTANCE_MI = 200
+PROGRESS_EVERY = 5000
 
 
 def parse_args():
@@ -36,22 +39,24 @@ def parse_args():
     p.add_argument("--max-delay-sec", type=float, default=120.0, help="max lateness in data seconds")
     p.add_argument("--limit", type=int, default=0, help="send at most N trips (0 = all)")
     p.add_argument("--seed", type=int, default=42)
-    p.add_argument("--create-only", action="store_true",
-                   help="only create the topic and exit")
-    p.add_argument("--recreate-topic", action="store_true",
-                   help="delete the topic first")
-    return p.parse_args()
+    p.add_argument("--create-only", action="store_true", help="only create the topic and exit")
+    p.add_argument("--recreate-topic", action="store_true", help="delete the topic first")
+    args = p.parse_args()
+    if not 0 <= args.disorder_ratio <= 1:
+        p.error("--disorder-ratio must be between 0 and 1")
+    if args.max_delay_sec < 0 or args.speedup < 0 or args.limit < 0 or args.partitions < 1:
+        p.error("--max-delay-sec, --speedup and --limit must not be negative, --partitions must be positive")
+    return args
 
 
 def load_trips(path, start, end):
     df = pd.read_parquet(path, columns=COLUMNS)
     t = df["tpep_pickup_datetime"]
     df = df[(t >= start) & (t < end)]
-    df = df[(df["fare_amount"] > 0) & (df["fare_amount"] < 1000)
-            & (df["trip_distance"] >= 0) & (df["trip_distance"] < 200)
+    df = df[(df["fare_amount"] > 0) & (df["fare_amount"] < MAX_FARE)
+            & (df["trip_distance"] >= 0) & (df["trip_distance"] < MAX_DISTANCE_MI)
             & (df["tpep_dropoff_datetime"] >= df["tpep_pickup_datetime"])]
-    df = df.sort_values("tpep_pickup_datetime", kind="stable").reset_index(drop=True)
-    return df
+    return df.sort_values("tpep_pickup_datetime", kind="stable").reset_index(drop=True)
 
 
 def to_millis(ts):
@@ -60,11 +65,10 @@ def to_millis(ts):
 
 
 def to_message(row):
-    pickup_ts = to_millis(row.tpep_pickup_datetime)
     return {
         "pickup_zone": int(row.PULocationID),
         "dropoff_zone": int(row.DOLocationID),
-        "pickup_ts": pickup_ts,
+        "pickup_ts": to_millis(row.tpep_pickup_datetime),
         "dropoff_ts": to_millis(row.tpep_dropoff_datetime),
         "pickup_time": row.tpep_pickup_datetime.isoformat(),
         "passenger_count": 0 if pd.isna(row.passenger_count) else int(row.passenger_count),
@@ -88,35 +92,39 @@ def ensure_topic(bootstrap, topic, partitions, recreate=False):
         admin.create_topics([NewTopic(name=topic, num_partitions=partitions, replication_factor=1)])
         print(f"created topic {topic} with {partitions} partitions")
     except TopicAlreadyExistsError:
-        pass
+        existing = len(admin.describe_topics([topic])[0]["partitions"])
+        if existing != partitions:
+            print(f"warning: topic {topic} already exists with {existing} partitions, not {partitions}")
     finally:
         admin.close()
 
 
 def main():
-    a = parse_args()
-    rnd = random.Random(a.seed)
-    if a.create_only:
-        ensure_topic(a.bootstrap, a.topic, a.partitions, a.recreate_topic)
+    args = parse_args()
+    if args.create_only:
+        ensure_topic(args.bootstrap, args.topic, args.partitions, args.recreate_topic)
         return
 
-    print(f"loading {a.file} [{a.start} .. {a.end}) ...")
-    df = load_trips(a.file, a.start, a.end)
-    if a.limit:
-        df = df.head(a.limit)
+    print(f"loading {args.file} [{args.start} .. {args.end}) ...")
+    df = load_trips(args.file, args.start, args.end)
+    if args.limit:
+        df = df.head(args.limit)
     if df.empty:
         print("no trips in that range")
         return
-    print(f"{len(df)} trips, speedup x{a.speedup}, disorder {a.disorder_ratio:.0%} up to {a.max_delay_sec:.0f} s")
+    print(f"{len(df)} trips, speedup x{args.speedup}, "
+          f"disorder {args.disorder_ratio:.0%} up to {args.max_delay_sec:.0f} s")
 
-    ensure_topic(a.bootstrap, a.topic, a.partitions, a.recreate_topic)
-    producer = KafkaProducer(bootstrap_servers=a.bootstrap, linger_ms=20,
+    ensure_topic(args.bootstrap, args.topic, args.partitions, args.recreate_topic)
+    producer = KafkaProducer(bootstrap_servers=args.bootstrap, linger_ms=20,
                              key_serializer=lambda k: k.encode("utf-8"),
-                             value_serializer=lambda v: json.dumps(v).encode("utf-8"))
+                             value_serializer=lambda v: json.dumps(v, allow_nan=False).encode("utf-8"))
 
-    max_delay_ms = int(a.max_delay_sec * 1000)
+    rnd = random.Random(args.seed)
+    max_delay_ms = int(args.max_delay_sec * 1000)
     data_start = to_millis(df["tpep_pickup_datetime"].iloc[0])
-    wall_start = time.time()
+    wall_start = time.monotonic()
+    failures = []
 
     # Min-heap of (send time, seq, message). A delayed trip is sent at pickup_ts + delay,
     # so no trip arrives more than max_delay after a newer one.
@@ -124,42 +132,48 @@ def main():
     seq = sent = delayed = 0
 
     def wait_until(data_ms):
-        if a.speedup <= 0:
+        if args.speedup == 0:
             return
-        target_wall = wall_start + (data_ms - data_start) / 1000.0 / a.speedup
-        sleep = target_wall - time.time()
+        target = wall_start + (data_ms - data_start) / 1000.0 / args.speedup
+        sleep = target - time.monotonic()
         if sleep > 0:
             time.sleep(sleep)
 
     def send(msg):
         nonlocal sent
-        producer.send(a.topic, key=str(msg["pickup_zone"]), value=msg)
+        producer.send(args.topic, key=str(msg["pickup_zone"]), value=msg).add_errback(failures.append)
         sent += 1
-        if sent % 5000 == 0:
+        if sent % PROGRESS_EVERY == 0:
             print(f"sent {sent:>8}  data time {msg['pickup_time']}  "
-                  f"(real {time.time() - wall_start:6.1f} s)")
+                  f"(real {time.monotonic() - wall_start:6.1f} s)")
 
-    for row in df.itertuples(index=False):
-        msg = to_message(row)
-        send_at = msg["pickup_ts"]
-        if rnd.random() < a.disorder_ratio:
-            send_at += rnd.randint(1, max_delay_ms)
-            delayed += 1
-        heapq.heappush(pending, (send_at, seq, msg))
-        seq += 1
-        while pending and pending[0][0] <= msg["pickup_ts"]:
+    try:
+        for row in df.itertuples(index=False):
+            msg = to_message(row)
+            send_at = msg["pickup_ts"]
+            if rnd.random() < args.disorder_ratio and max_delay_ms > 0:
+                send_at += rnd.randint(1, max_delay_ms)
+                delayed += 1
+            heapq.heappush(pending, (send_at, seq, msg))
+            seq += 1
+            while pending and pending[0][0] <= msg["pickup_ts"]:
+                at, _, m = heapq.heappop(pending)
+                wait_until(at)
+                send(m)
+
+        while pending:
             at, _, m = heapq.heappop(pending)
             wait_until(at)
             send(m)
+    except KeyboardInterrupt:
+        print("interrupted")
+    finally:
+        producer.flush()
+        producer.close()
 
-    while pending:
-        at, _, m = heapq.heappop(pending)
-        wait_until(at)
-        send(m)
-
-    producer.flush()
-    producer.close()
-    print(f"done: {sent} trips ({delayed} sent out of order) in {time.time() - wall_start:.1f} s")
+    if failures:
+        print(f"{len(failures)} messages failed, first error: {failures[0]}")
+    print(f"done: {sent} trips ({delayed} sent out of order) in {time.monotonic() - wall_start:.1f} s")
 
 
 if __name__ == "__main__":

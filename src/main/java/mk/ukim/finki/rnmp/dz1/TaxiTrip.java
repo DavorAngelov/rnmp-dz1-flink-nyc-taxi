@@ -2,6 +2,8 @@ package mk.ukim.finki.rnmp.dz1;
 
 /** One taxi trip as sent by the producer. Field names match the JSON keys. */
 public class TaxiTrip {
+    public static final int PAYMENT_CARD = 1;
+
     public int pickup_zone;
     public int dropoff_zone;
     public long pickup_ts;        // event time, epoch millis
@@ -12,7 +14,7 @@ public class TaxiTrip {
     public double fare_amount;
     public double tip_amount;
     public double total_amount;
-    public int payment_type;      // 1 = card, 2 = cash
+    public int payment_type;
 
     public TaxiTrip() {}
 

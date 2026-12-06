@@ -7,8 +7,11 @@ import org.apache.flink.api.common.state.ValueState;
 import org.apache.flink.api.common.state.ValueStateDescriptor;
 import org.apache.flink.streaming.api.functions.KeyedProcessFunction;
 import org.apache.flink.util.Collector;
+import org.apache.flink.util.OutputTag;
 
 import java.util.Locale;
+
+import static mk.ukim.finki.rnmp.dz1.Times.MS_PER_MINUTE;
 
 /**
  * Event-driven module: raises a QUIET alert when a busy zone has no pickup for much longer
@@ -27,8 +30,8 @@ public class QuietZoneDetector extends KeyedProcessFunction<Integer, TaxiTrip, S
 
     static final double ALPHA = 0.1;
     static final long MIN_TRIPS = 20;
-    static final long MAX_WATCHED_GAP_MS = 5 * 60_000;
-    static final long MIN_QUIET_MS = 15 * 60_000;
+    static final long MAX_WATCHED_GAP_MS = 5 * MS_PER_MINUTE;
+    static final long MIN_QUIET_MS = 15 * MS_PER_MINUTE;
     static final double QUIET_FACTOR = 8.0;
 
     public static class ZoneState {
@@ -40,8 +43,13 @@ public class QuietZoneDetector extends KeyedProcessFunction<Integer, TaxiTrip, S
         public ZoneState() {}
     }
 
+    private final OutputTag<TaxiTrip> lateTrips;
     private transient ValueState<ZoneState> state;
     private transient MapState<Long, Integer> buffer;   // pickup time -> number of trips
+
+    public QuietZoneDetector(OutputTag<TaxiTrip> lateTrips) {
+        this.lateTrips = lateTrips;
+    }
 
     @Override
     public void open(OpenContext ctx) {
@@ -52,7 +60,10 @@ public class QuietZoneDetector extends KeyedProcessFunction<Integer, TaxiTrip, S
     @Override
     public void processElement(TaxiTrip trip, Context ctx, Collector<String> out) throws Exception {
         long ts = trip.pickup_ts;
-        if (ts <= ctx.timerService().currentWatermark()) return;
+        if (ts <= ctx.timerService().currentWatermark()) {
+            ctx.output(lateTrips, trip);
+            return;
+        }
         Integer n = buffer.get(ts);
         buffer.put(ts, n == null ? 1 : n + 1);
         ctx.timerService().registerEventTimeTimer(ts);
@@ -70,9 +81,9 @@ public class QuietZoneDetector extends KeyedProcessFunction<Integer, TaxiTrip, S
         if (s != null && s.deadline == timestamp) {
             out.collect(String.format(Locale.ROOT,
                     "{\"alert\":\"QUIET\",\"zone\":%d,\"last_pickup\":\"%s\",\"alarm_time\":\"%s\","
-                            + "\"usual_gap_minutes\":%.1f,\"threshold_minutes\":%.1f,\"trips_seen\":%d}",
+                            + "\"usual_gap_min\":%.1f,\"threshold_min\":%.1f,\"trips_seen\":%d}",
                     ctx.getCurrentKey(), Times.iso(s.lastPickup), Times.iso(timestamp),
-                    s.avgGapMs / 60_000.0, (timestamp - s.lastPickup) / 60_000.0, s.trips));
+                    Times.minutes(s.avgGapMs), Times.minutes(timestamp - s.lastPickup), s.trips));
             s.alarm = true;
             s.deadline = 0;
             state.update(s);
@@ -92,8 +103,8 @@ public class QuietZoneDetector extends KeyedProcessFunction<Integer, TaxiTrip, S
         long gap = ts - s.lastPickup;
         if (s.alarm) {
             out.collect(String.format(Locale.ROOT,
-                    "{\"alert\":\"RECOVERED\",\"zone\":%d,\"pickup_time\":\"%s\",\"quiet_minutes\":%.1f}",
-                    ctx.getCurrentKey(), Times.iso(ts), gap / 60_000.0));
+                    "{\"alert\":\"RECOVERED\",\"zone\":%d,\"pickup_time\":\"%s\",\"quiet_min\":%.1f}",
+                    ctx.getCurrentKey(), Times.iso(ts), Times.minutes(gap)));
             s.alarm = false;
         }
         s.trips++;
