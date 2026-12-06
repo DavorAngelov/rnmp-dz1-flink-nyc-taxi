@@ -1,0 +1,12 @@
+data/
+
+target/
+
+.idea/
+*.iml
+
+.venv/
+__pycache__/
+*.pyc
+
+.DS_Store
