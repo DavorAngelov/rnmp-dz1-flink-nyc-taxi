@@ -34,6 +34,8 @@ git clone https://github.com/stefanandonov/RNMP_homework1.git && cd RNMP_homewor
 docker compose up -d --wait        # Kafka on localhost:9092
 ```
 
+All the commands below are run from this project's folder.
+
 ## 2. Download the data (~64 MB)
 
 ```sh
@@ -44,13 +46,16 @@ curl -L -o data/taxi_zone_lookup.csv \
   https://d37ci6vzurychx.cloudfront.net/misc/taxi_zone_lookup.csv    # zone names, for the dashboard
 ```
 
-## 3. Producer setup
+## 3. Producer
 
 ```sh
-cd producer
-python3 -m venv .venv && source .venv/bin/activate
-pip install -r requirements.txt
+python3 -m venv producer/.venv && producer/.venv/bin/pip install -r producer/requirements.txt
+producer/.venv/bin/python producer/taxi_producer.py --create-only --recreate-topic   # empty topic, 4 partitions
+producer/.venv/bin/python producer/taxi_producer.py                                  # one day at 60x, ~24 min
 ```
+
+Create the topic before starting the Flink job: if the job starts first, Kafka auto-creates the
+topic with a single partition.
 
 Producer options (defaults in brackets):
 
@@ -97,19 +102,21 @@ also load everything already in the topics.
 **latest** (job started before the producer):
 
 ```sh
-python producer/taxi_producer.py --create-only --recreate-topic   # empty topic, 4 partitions
-./run-job.sh --offset latest                                      # terminal 1, wait until it runs
-python producer/taxi_producer.py --speedup 600                    # terminal 2, ~2.5 min
-python producer/dump_topic.py taxi-zone-stats stats_latest.txt
-python producer/dump_topic.py taxi-zone-alerts alerts_latest.txt
+docker exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --delete --topic 'taxi-zone-.*'
+producer/.venv/bin/python producer/taxi_producer.py --create-only --recreate-topic
+./run-job.sh --offset latest                                       # terminal 1, wait until it runs
+producer/.venv/bin/python producer/taxi_producer.py --speedup 600  # terminal 2, ~2.5 min
+producer/.venv/bin/python producer/dump_topic.py taxi-zone-stats stats_latest.txt
+producer/.venv/bin/python producer/dump_topic.py taxi-zone-alerts alerts_latest.txt
 ```
 
-**earliest** (data already in the topic). Stop the job, delete the two output topics, then:
+**earliest** (data already in the topic). Stop the job (Ctrl+C), then:
 
 ```sh
+docker exec kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 --delete --topic 'taxi-zone-.*'
 ./run-job.sh --offset earliest
-python producer/dump_topic.py taxi-zone-stats stats_earliest.txt
-python producer/dump_topic.py taxi-zone-alerts alerts_earliest.txt
+producer/.venv/bin/python producer/dump_topic.py taxi-zone-stats stats_earliest.txt
+producer/.venv/bin/python producer/dump_topic.py taxi-zone-alerts alerts_earliest.txt
 diff stats_latest.txt stats_earliest.txt && diff alerts_latest.txt alerts_earliest.txt && echo identical
 ```
 

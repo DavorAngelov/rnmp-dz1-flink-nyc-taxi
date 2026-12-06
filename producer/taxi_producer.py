@@ -10,19 +10,21 @@ import json
 import random
 import time
 from datetime import timezone
+from pathlib import Path
 
 import pandas as pd
 from kafka import KafkaProducer
 from kafka.admin import KafkaAdminClient, NewTopic
 from kafka.errors import TopicAlreadyExistsError
 
+DATA_FILE = Path(__file__).resolve().parent.parent / "data" / "yellow_tripdata_2026-09.parquet"
 COLUMNS = ["tpep_pickup_datetime", "tpep_dropoff_datetime", "PULocationID", "DOLocationID",
            "passenger_count", "trip_distance", "fare_amount", "tip_amount", "total_amount", "payment_type"]
 
 
 def parse_args():
     p = argparse.ArgumentParser(description="NYC Yellow Taxi Kafka producer")
-    p.add_argument("--file", default="../data/yellow_tripdata_2026-09.parquet")
+    p.add_argument("--file", default=str(DATA_FILE))
     p.add_argument("--bootstrap", default="localhost:9092")
     p.add_argument("--topic", default="taxi-trips")
     p.add_argument("--partitions", type=int, default=4)
